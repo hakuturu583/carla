@@ -37,8 +37,10 @@ jobs:
       - name: libcarla_test_server
         run: cmake --build Build --target libcarla_test_server
       - name: GNSS tests
-        shell: cmd
+        shell: pwsh
         run: |
-          for /r Build %%f in (libcarla_test_server.exe) do if exist "%%f" ("%%f" --gtest_filter=gnss.* || exit /b 1)
+          $exe = Get-ChildItem -Recurse Build -Filter libcarla_test_server.exe | Select-Object -First 1
+          & $exe.FullName --gtest_filter=gnss.*
+          if ($LASTEXITCODE -ne 0) { "exit code 0x{0:X8}" -f $LASTEXITCODE; exit 1 }
       - name: carla-python-api
         run: cmake --build Build --target carla-python-api
