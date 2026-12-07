@@ -24,6 +24,7 @@
 #include <util/ue-header-guard-end.h>
 #include "Landscape.h"
 
+#include <atomic>
 #include <cmath>
 
 namespace crp = carla::rpc;
@@ -94,10 +95,21 @@ void ARayCastSemanticLidar::CreateLasers()
   }
 }
 
+void ARayCastSemanticLidar::ApplyCaptureOverride(FAsyncDataStream &DataStream) const
+{
+  if (CaptureOverride.IsSet())
+  {
+    DataStream.SetFrameNumber(CaptureOverride->FrameIndex);
+    DataStream.SetTimestamp(CaptureOverride->Timestamp);
+    DataStream.SetTransform(CaptureOverride->Transform);
+  }
+}
+
 void ARayCastSemanticLidar::SendData(const float DeltaTime)
 {
   TRACE_CPUPROFILER_EVENT_SCOPE(ARayCastSemanticLidar::SendData);
   auto DataStream = GetDataStream(*this);
+  ApplyCaptureOverride(DataStream);
   auto SensorTransform = DataStream.GetSensorTransform();
   {
     TRACE_CPUPROFILER_EVENT_SCOPE_STR("Send Stream");
@@ -111,7 +123,11 @@ void ARayCastSemanticLidar::SendData(const float DeltaTime)
     TRACE_CPUPROFILER_EVENT_SCOPE_STR("ROS2 Send");
     auto StreamId = carla::streaming::detail::token_type(GetToken()).get_stream_id();
     AActor* ParentActor = GetAttachParentActor();
-    if (ParentActor)
+    if (CaptureOverride.IsSet())
+    {
+      ROS2->ProcessDataFromSemanticLidar(DataStream.GetSensorType(), StreamId, CaptureOverride->RelativeTransform, SemanticLidarData, this);
+    }
+    else if (ParentActor)
     {
       FTransform LocalTransformRelativeToParent = GetActorTransform().GetRelativeTransform(ParentActor->GetActorTransform());
       ROS2->ProcessDataFromSemanticLidar(DataStream.GetSensorType(), StreamId, LocalTransformRelativeToParent, SemanticLidarData, this);
@@ -198,6 +214,140 @@ void ARayCastSemanticLidar::SkipSimulation(const float DeltaTime)
   if (GetPointsToScanWithOneLaser(DeltaTime) > 0)
   {
     AdvanceHorizontalAngle(DeltaTime);
+  }
+}
+
+bool ARayCastSemanticLidar::MakeGpuRayRequest(const float DeltaTime, FLidarGpuRayRequest &OutRequest)
+{
+  TRACE_CPUPROFILER_EVENT_SCOPE(ARayCastSemanticLidar::MakeGpuRayRequest);
+  check(IsInGameThread());
+  const uint32 PointsToScanWithOneLaser = GetPointsToScanWithOneLaser(DeltaTime);
+  if (PointsToScanWithOneLaser <= 0)
+  {
+    return false;
+  }
+
+  const FTransform ActorTransform = GetTransform();
+  const float AngleDistanceOfTick = Description.RotationFrequency * Description.HorizontalFov * DeltaTime;
+
+  OutRequest.Lidar = this;
+  OutRequest.Capture = MakeCaptureContext(*this);
+  OutRequest.Origin = ActorTransform.GetLocation();
+  // Same body rotation ComputeLaserEnd composes the laser rotation with.
+  const FQuat BodyRotation = ActorTransform.Rotator().Quaternion();
+  OutRequest.AxisX = FVector3f(BodyRotation.GetAxisX());
+  OutRequest.AxisY = FVector3f(BodyRotation.GetAxisY());
+  OutRequest.AxisZ = FVector3f(BodyRotation.GetAxisZ());
+  OutRequest.StartAzimuth = carla::geom::Math::ToDegrees(SemanticLidarData.GetHorizontalAngle());
+  OutRequest.AzimuthStep = AngleDistanceOfTick / PointsToScanWithOneLaser;
+  OutRequest.HorizontalFov = Description.HorizontalFov;
+  OutRequest.Channels = Description.Channels;
+  OutRequest.PointsPerChannel = PointsToScanWithOneLaser;
+  OutRequest.ChannelData.SetNumUninitialized(Description.Channels);
+  for (uint32 Channel = 0u; Channel < Description.Channels; ++Channel)
+  {
+    OutRequest.ChannelData[Channel] = FVector4f(LaserAngles[Channel], GetChannelAzimuthOffset(Channel),
+                                                GetChannelRange(Channel), float(GetChannelAzimuthDivisor(Channel)));
+  }
+  OutRequest.SubmitTime = FPlatformTime::Seconds();
+
+  AdvanceHorizontalAngle(DeltaTime);
+  return true;
+}
+
+void ARayCastSemanticLidar::FinishGpuSimulation(const FLidarGpuRayRequest &Request, TConstArrayView<FLidarGpuRayHit> Hits,
+                                                const FLidarGpuSceneFrame &Frame)
+{
+  TRACE_CPUPROFILER_EVENT_SCOPE(ARayCastSemanticLidar::FinishGpuSimulation);
+  FScopeLock Lock(&GpuFinishLock);
+
+  const uint32 ChannelCount = Request.Channels;
+  const uint32 PointsPerLaser = Request.PointsPerChannel;
+  if (ChannelCount != Description.Channels || Hits.Num() != static_cast<int32>(ChannelCount * PointsPerLaser))
+  {
+    return;
+  }
+
+  // Same random sequence as the CPU path of that frame: ray drop-off first,
+  // then per-detection noise and intensity drop-off.
+  SeedRandomEngineForFrame(Request.Capture.FrameIndex);
+  ResetDetections(ChannelCount, PointsPerLaser);
+  PreprocessRays(ChannelCount, PointsPerLaser);
+  ApplyChannelFiringPattern(ChannelCount, PointsPerLaser);
+
+  const FTransform &SensorTransform = Request.Capture.Transform;
+  const FTransform InverseSensorTransform = SensorTransform.Inverse();
+  const FVector SensorLocation = Request.Origin;
+
+  {
+    TRACE_CPUPROFILER_EVENT_SCOPE_STR("GpuHitsToDetections");
+    ParallelFor(ChannelCount, [&](int32 Channel)
+    {
+      const std::vector<bool> &ChannelPreprocessCondition = RayPreprocessCondition[Channel];
+      for (uint32 Point = 0u; Point < PointsPerLaser; ++Point)
+      {
+        const FLidarGpuRayHit &Hit = Hits[Channel * PointsPerLaser + Point];
+        if (!Hit.IsHit() || !ChannelPreprocessCondition[Point])
+        {
+          continue;
+        }
+        const FLidarGpuInstance *Instance = Frame.Find(Hit.InstanceId);
+        if (Instance == nullptr)
+        {
+          continue;
+        }
+        const FVector Dir = FVector(Hit.Offset).GetSafeNormal();
+        // Geometric normal of the hit triangle, as Chaos reports it.
+        FVector Normal = -Dir;
+        const FLidarGpuGeometry &Geometry = *Instance->Geometry;
+        const int32 First = int32(Hit.PrimitiveIndex) * 3;
+        if (First + 2 < Geometry.Indices.Num())
+        {
+          const FVector3f &A = Geometry.Vertices[Geometry.Indices[First]];
+          const FVector3f &B = Geometry.Vertices[Geometry.Indices[First + 1]];
+          const FVector3f &C = Geometry.Vertices[Geometry.Indices[First + 2]];
+          const FVector3f LocalNormal = FVector3f::CrossProduct(B - A, C - A);
+          Normal = FVector(Instance->Rotation.RotateVector(LocalNormal * Instance->InvScale)).GetSafeNormal();
+          if (FVector::DotProduct(Normal, Dir) > 0.0)
+          {
+            Normal = -Normal;
+          }
+        }
+        FHitResult HitResult;
+        HitResult.bBlockingHit = true;
+        HitResult.ImpactPoint = SensorLocation + FVector(Hit.Offset);
+        HitResult.Location = HitResult.ImpactPoint;
+        HitResult.Distance = Hit.Offset.Length();
+        HitResult.ImpactNormal = Normal;
+        HitResult.Normal = Normal;
+        HitResult.Component = Instance->Component;
+        HitResult.HitObjectHandle = FActorInstanceHandle(Instance->Actor.Get());
+        WriteDetectionAsync(Channel, HitResult, InverseSensorTransform, SensorLocation);
+      }
+    });
+  }
+
+  ComputeAndSaveDetections(SensorTransform);
+
+  CaptureOverride = Request.Capture;
+  SendData(0.0f);
+  CaptureOverride.Reset();
+
+  // Profiling: submit -> dispatch (render thread reached the scan), dispatch
+  // -> readback ready (BLAS/TLAS build, trace, copy), ready -> sent.
+  static std::atomic<uint64> Count{0u};
+  static std::atomic<uint64> ToDispatchMicros{0u};
+  static std::atomic<uint64> ToReadyMicros{0u};
+  static std::atomic<uint64> ToSentMicros{0u};
+  const double Now = FPlatformTime::Seconds();
+  ToDispatchMicros += static_cast<uint64>((Request.DispatchTime - Request.SubmitTime) * 1e6);
+  ToReadyMicros += static_cast<uint64>((Request.ReadyTime - Request.DispatchTime) * 1e6);
+  ToSentMicros += static_cast<uint64>((Now - Request.ReadyTime) * 1e6);
+  if (++Count % 200u == 0u)
+  {
+    UE_LOG(LogCarla, Log, TEXT("gpu LiDAR: %llu scans, mean ms: submit->dispatch %.2f, dispatch->ready %.2f, ready->sent %.2f (%u rays)"),
+        Count.load(), ToDispatchMicros.exchange(0u) / 200e3, ToReadyMicros.exchange(0u) / 200e3,
+        ToSentMicros.exchange(0u) / 200e3, ChannelCount * PointsPerLaser);
   }
 }
 

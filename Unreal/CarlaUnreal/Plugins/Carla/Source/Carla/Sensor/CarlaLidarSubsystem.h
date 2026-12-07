@@ -15,6 +15,7 @@
 #include "CarlaLidarSubsystem.generated.h"
 
 class ARayCastSemanticLidar;
+class FCarlaLidarGpuScene;
 
 /// Subsystem responsible for simulating all ray-cast LiDARs of a world.
 ///
@@ -57,4 +58,9 @@ private:
   TArray<TObjectPtr<ARayCastSemanticLidar>> LidarsToSimulate;
 
   FGraphEventRef LidarSimulationTask;
+
+  /// GPU copy of the query geometry, for LiDARs with ray_backend = "gpu".
+  TSharedPtr<FCarlaLidarGpuScene, ESPMode::ThreadSafe> GpuScene;
+
+  bool bWarnedGpuUnsupported = false;
 };

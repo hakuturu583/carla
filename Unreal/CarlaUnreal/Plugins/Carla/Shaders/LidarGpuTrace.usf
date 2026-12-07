@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Computer Vision Center (CVC) at the Universitat Autonoma
+// de Barcelona (UAB).
+//
+// This work is licensed under the terms of the MIT license.
+// For a copy, see <https://opensource.org/licenses/MIT>.
+
+// Traces one scan of a ray-cast LiDAR against CARLA's own TLAS of the
+// physics query geometry (FCarlaLidarGpuScene) with inline ray queries.
+// One thread per ray; rays are laid out channel by channel, the order the
+// Chaos path visits them.
+
+#include "/Engine/Private/Common.ush"
+#include "/Engine/Private/RayTracing/RayTracingCommon.ush"
+#include "/Engine/Private/RayTracing/TraceRayInline.ush"
+
+struct FLidarGpuHit
+{
+	float3 Offset;        // hit point minus the ray origin, cm
+	uint InstanceId;      // ~0u for a miss
+	uint PrimitiveIndex;
+};
+
+RaytracingAccelerationStructure TLAS;
+Buffer<float4> ChannelData; // elevation (deg), azimuth offset (deg), range (cm), azimuth divisor
+RWStructuredBuffer<FLidarGpuHit> Output;
+
+float3 Origin;
+float3 AxisX;
+float3 AxisY;
+float3 AxisZ;
+float StartAzimuth; // degrees
+float AzimuthStep;  // degrees
+float HorizontalFov;
+uint NumChannels;
+uint PointsPerChannel;
+uint RayFlags;
+
+[numthreads(LIDAR_THREADGROUP_SIZE, 1, 1)]
+void LidarGpuTraceCS(uint3 DispatchThreadId : SV_DispatchThreadID)
+{
+	const uint RayIndex = DispatchThreadId.x;
+	if (RayIndex >= NumChannels * PointsPerChannel)
+	{
+		return;
+	}
+
+	const uint Channel = RayIndex / PointsPerChannel;
+	const uint PointIndex = RayIndex - Channel * PointsPerChannel;
+
+	const float4 ChannelInfo = ChannelData[Channel];
+	FLidarGpuHit Hit;
+	Hit.Offset = 0.0f;
+	Hit.InstanceId = 0xFFFFFFFFu;
+	Hit.PrimitiveIndex = 0u;
+	// Channels with a coarser horizontal resolution fire every N-th azimuth.
+	if (PointIndex % max(uint(ChannelInfo.w + 0.5f), 1u) != 0u)
+	{
+		Output[RayIndex] = Hit;
+		return;
+	}
+
+	// Same angles as ARayCastSemanticLidar::SimulateLidar / ComputeLaserEnd.
+	const float Pitch = radians(ChannelInfo.x);
+	const float Yaw = radians(fmod(StartAzimuth + AzimuthStep * PointIndex, HorizontalFov) - 0.5f * HorizontalFov + ChannelInfo.y);
+	const float3 Local = float3(cos(Pitch) * cos(Yaw), cos(Pitch) * sin(Yaw), sin(Pitch));
+	const float3 Direction = normalize(Local.x * AxisX + Local.y * AxisY + Local.z * AxisZ);
+
+	FRayDesc Ray;
+	Ray.Origin = Origin;
+	Ray.Direction = Direction;
+	Ray.TMin = 0.0f;
+	Ray.TMax = ChannelInfo.z;
+
+	FTraceRayInlineContext Context = CreateTraceRayInlineContext();
+	const FTraceRayInlineResult Result = TraceRayInline(TLAS, RayFlags, 0xFF, Ray.GetNativeDesc(), Context);
+
+	if (Result.IsHit())
+	{
+		Hit.Offset = Direction * Result.HitT;
+		Hit.InstanceId = Result.InstanceID;
+		Hit.PrimitiveIndex = Result.PrimitiveIndex;
+	}
+	Output[RayIndex] = Hit;
+}

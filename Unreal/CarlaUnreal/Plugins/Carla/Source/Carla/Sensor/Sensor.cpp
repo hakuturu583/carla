@@ -115,12 +115,17 @@ bool ASensor::CanSkipRayCastSimulation()
 
 void ASensor::SeedRandomEngineForFrame()
 {
+  SeedRandomEngineForFrame(FCarlaEngine::GetFrameCounter());
+}
+
+void ASensor::SeedRandomEngineForFrame(uint64_t FrameIndex)
+{
   if (RandomEngine == nullptr)
   {
     return;
   }
   RandomEngine->Seed(static_cast<int32>(
-      HashCombine(GetTypeHash(Seed), GetTypeHash(FCarlaEngine::GetFrameCounter()))));
+      HashCombine(GetTypeHash(Seed), GetTypeHash(FrameIndex))));
 }
 
 void ASensor::UpdateSensorStreamOwnership()
