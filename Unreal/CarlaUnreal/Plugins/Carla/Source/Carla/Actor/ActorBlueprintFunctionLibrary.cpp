@@ -1594,7 +1594,7 @@ void UActorBlueprintFunctionLibrary::MakeLidarDefinition(
   FActorVariation RayBackend;
   RayBackend.Id = TEXT("ray_backend");
   RayBackend.Type = EActorAttributeType::String;
-  RayBackend.RecommendedValues = {TEXT("chaos")};
+  RayBackend.RecommendedValues = {TEXT("chaos"), TEXT("embree")};
   RayBackend.bRestrictToRecommended = true;
   // Per-channel scan pattern of a real sensor: comma-separated lists with one
   // entry per channel (empty = uniform pattern from upper/lower_fov and range).

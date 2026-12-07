@@ -5,6 +5,7 @@
 // For a copy, see <https://opensource.org/licenses/MIT>.
 
 #include "Carla/Sensor/RayCastSemanticLidar.h"
+#include "Carla/Sensor/CarlaEmbreeScene.h"
 #include "Carla.h"
 #include "Carla/Actor/ActorBlueprintFunctionLibrary.h"
 #include "Carla/Game/Tagger.h"
@@ -343,6 +344,11 @@ bool ARayCastSemanticLidar::ShootLaser(const float VerticalAngle, const float Ho
   TRACE_CPUPROFILER_EVENT_SCOPE_STR(__FUNCTION__);
 
   const FVector EndTrace = ComputeLaserEnd(VerticalAngle, HorizontalAngle, LidarBodyLocation, LidarBodyRotation, Range);
+
+  if (EmbreeScene != nullptr)
+  {
+    return EmbreeScene->Raycast(LidarBodyLocation, EndTrace, HitResult);
+  }
 
   return GetWorld()->ParallelLineTraceSingleByChannel(
     HitResult,

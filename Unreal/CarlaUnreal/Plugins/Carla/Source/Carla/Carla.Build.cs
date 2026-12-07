@@ -129,7 +129,9 @@ public class Carla :
       "PhysicsCore",
       "MeshConversion",
       "Chaos",
-      "ChaosVehicles"
+      "ChaosVehicles",
+      // Optional Embree ray backend of the ray-cast LiDARs (FCarlaEmbreeScene).
+      "Embree"
     });
 
     PublicDependencyModuleNames.AddRange(new string[]
