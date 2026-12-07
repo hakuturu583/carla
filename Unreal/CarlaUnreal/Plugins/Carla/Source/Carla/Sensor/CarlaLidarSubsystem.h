@@ -16,6 +16,7 @@
 
 class ARayCastSemanticLidar;
 class FCarlaEmbreeScene;
+class FCarlaLidarGpuScene;
 
 /// Subsystem responsible for simulating all ray-cast LiDARs of a world.
 ///
@@ -62,4 +63,9 @@ private:
   /// Embree copy of the query geometry, built on first use by a LiDAR with
   /// ray_backend = "embree" and updated on the game thread each tick.
   TSharedPtr<FCarlaEmbreeScene> EmbreeScene;
+
+  /// GPU copy of the query geometry, for LiDARs with ray_backend = "gpu".
+  TSharedPtr<FCarlaLidarGpuScene, ESPMode::ThreadSafe> GpuScene;
+
+  bool bWarnedGpuUnsupported = false;
 };

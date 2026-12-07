@@ -46,6 +46,9 @@ public:
 
   virtual void SkipSimulation(const float DeltaTime) override;
 
+  /// The GPU backend does not describe the HSS azimuth pattern yet.
+  virtual bool SupportsGpu() const override { return false; }
+
 private:
   FDetection ComputeDetection(const FHitResult& HitInfo, const FTransform& InverseSensorTransform) const;
 

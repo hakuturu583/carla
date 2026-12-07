@@ -11,6 +11,7 @@
 #include "Carla/Sensor/RayCastSemanticLidar.h"
 #include "Carla/Sensor/SensorManager.h"
 #include "Carla/Sensor/CarlaEmbreeScene.h"
+#include "Carla/Sensor/LidarGpuScene.h"
 
 #include <util/ue-header-guard-begin.h>
 #include "Async/ParallelFor.h"
@@ -31,6 +32,7 @@ void UCarlaLidarSubsystem::Deinitialize()
   LidarsToSimulate.Empty();
   ActiveLidars.Empty();
   EmbreeScene.Reset();
+  GpuScene.Reset();
   Super::Deinitialize();
 }
 
@@ -66,6 +68,7 @@ void UCarlaLidarSubsystem::StartLidarSimulations(UWorld *World, [[maybe_unused]]
 
   // Snapshot on the game thread; the task must not read ActiveLidars while the game thread can modify it.
   LidarsToSimulate.Reset();
+  TArray<ARayCastSemanticLidar *, TInlineAllocator<8>> GpuLidars;
   for (const TWeakObjectPtr<ARayCastSemanticLidar> &WeakLidar : ActiveLidars)
   {
     ARayCastSemanticLidar *Lidar = WeakLidar.Get();
@@ -81,8 +84,45 @@ void UCarlaLidarSubsystem::StartLidarSimulations(UWorld *World, [[maybe_unused]]
       Lidar->ClearReadyToTick();
       continue;
     }
+    if (Lidar->UsesGpu())
+    {
+      if (FCarlaLidarGpuScene::IsSupported())
+      {
+        GpuLidars.Add(Lidar);
+        continue;
+      }
+      if (!bWarnedGpuUnsupported)
+      {
+        bWarnedGpuUnsupported = true;
+        UE_LOG(LogCarla, Warning,
+            TEXT("ray_backend gpu needs hardware inline ray tracing (r.RayTracing and a supporting RHI); falling back to Chaos."));
+      }
+    }
     Lidar->SeedRandomEngineForFrame();
     LidarsToSimulate.Add(Lidar);
+  }
+
+  // GPU LiDARs: traced on the render thread / GPU and sent from a worker once
+  // read back, so they leave the fork-join below right away.
+  if (GpuLidars.Num() > 0)
+  {
+    TRACE_CPUPROFILER_EVENT_SCOPE_STR("LidarGpuSubmit");
+    if (!GpuScene.IsValid())
+    {
+      GpuScene = MakeShared<FCarlaLidarGpuScene, ESPMode::ThreadSafe>();
+    }
+    FLidarGpuSceneFramePtr Frame = GpuScene->Update(*World);
+    TArray<FLidarGpuRayRequest> Requests;
+    for (ARayCastSemanticLidar *Lidar : GpuLidars)
+    {
+      FLidarGpuRayRequest &Request = Requests.AddDefaulted_GetRef();
+      if (!Lidar->MakeGpuRayRequest(Lidar->GetReadyToTickDeltaSeconds(), Request))
+      {
+        Requests.Pop();
+      }
+      Lidar->ClearReadyToTick();
+    }
+    GpuScene->Submit(Frame, MoveTemp(Requests));
   }
 
   if (LidarsToSimulate.Num() == 0)

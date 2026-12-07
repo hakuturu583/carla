@@ -12,6 +12,7 @@
 #include "Carla/Actor/ActorDefinition.h"
 #include "Carla/Sensor/LidarDescription.h"
 #include "Carla/Sensor/CarlaEmbreeScene.h"
+#include "Carla/Sensor/LidarGpuScene.h"
 #include "Carla/Actor/ActorBlueprintFunctionLibrary.h"
 
 #include <util/disable-ue4-macros.h>
@@ -56,6 +57,22 @@ public:
 
   /// Whether this sensor traces with Embree (attribute ray_backend).
   bool UsesEmbree() const { return Description.RayBackend == TEXT("embree"); }
+
+  /// Whether this sensor traces on the GPU (attribute ray_backend = "gpu").
+  bool UsesGpu() const { return Description.RayBackend == TEXT("gpu") && SupportsGpu(); }
+
+  /// Whether MakeGpuRayRequest describes this sensor's scan pattern.
+  virtual bool SupportsGpu() const { return true; }
+
+  /// Game thread: snapshots this tick's scan for the GPU and advances the scan
+  /// angle. Returns false when there is nothing to trace.
+  bool MakeGpuRayRequest(const float DeltaTime, FLidarGpuRayRequest &OutRequest);
+
+  /// Worker thread: turns the GPU hits of a scan into detections (the same
+  /// post-processing a Chaos hit goes through) and sends them, stamped with
+  /// the frame the scan was requested in.
+  void FinishGpuSimulation(const FLidarGpuRayRequest &Request, TConstArrayView<FLidarGpuRayHit> Hits,
+                           const FLidarGpuSceneFrame &Frame);
 
   /// The Embree scene ShootLaser traces this tick, or nullptr for Chaos.
   /// Set by UCarlaLidarSubsystem on the game thread before simulating.
@@ -162,6 +179,12 @@ protected:
     }
   }
 
+  /// Points the data stream at the frame of an asynchronously finished scan.
+  void ApplyCaptureOverride(FAsyncDataStream &DataStream) const;
+
+  /// Frame, time and pose of the scan being sent from FinishGpuSimulation.
+  TOptional<FSensorCaptureContext> CaptureOverride;
+
   /// Method that allow to preprocess if the rays will be traced.
   virtual void PreprocessRays(uint32_t Channels, uint32_t MaxPointsPerChannel);
 
@@ -258,6 +281,9 @@ protected:
 private:
 
   const class FCarlaEmbreeScene *EmbreeScene = nullptr;
+
+  /// GPU scans of consecutive frames may finish on different workers.
+  FCriticalSection GpuFinishLock;
 
   FSemanticLidarData SemanticLidarData;
 

@@ -140,6 +140,10 @@ public:
   /// the random numbers of a frame do not depend on which ticks were skipped.
   void SeedRandomEngineForFrame();
 
+  /// Seeds the random engine for a given simulation frame (for work finished
+  /// after the frame counter has moved on).
+  void SeedRandomEngineForFrame(uint64_t FrameIndex);
+
   void Tick(const float DeltaTime) final;
 
   virtual void PrePhysTick(float DeltaSeconds) {}

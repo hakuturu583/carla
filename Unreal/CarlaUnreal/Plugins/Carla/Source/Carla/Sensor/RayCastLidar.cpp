@@ -61,6 +61,7 @@ void ARayCastLidar::SendData(const float DeltaTime)
 {
   TRACE_CPUPROFILER_EVENT_SCOPE(ARayCastLidar::SendData);
   auto DataStream = GetDataStream(*this);
+  ApplyCaptureOverride(DataStream);
   auto SensorTransform = DataStream.GetSensorTransform();
 
   {
@@ -80,7 +81,13 @@ void ARayCastLidar::SendData(const float DeltaTime)
     // port); see ROS2::ProcessDataFromLidar.
     const auto AzimuthRange = carla::ros2::LidarAzimuthRange::FromDegrees(
         Description.AzimuthClockwise, Description.AzimuthRangeStart, Description.AzimuthRangeEnd);
-    if (ParentActor)
+    if (CaptureOverride.IsSet())
+    {
+      ROS2->ProcessDataFromLidar(DataStream.GetSensorType(), StreamId, CaptureOverride->RelativeTransform,
+                                 Description.Channels, Description.UpperFovLimit, Description.LowerFovLimit, LidarData, this,
+                                 AzimuthRange);
+    }
+    else if (ParentActor)
     {
       FTransform LocalTransformRelativeToParent = GetActorTransform().GetRelativeTransform(ParentActor->GetActorTransform());
       ROS2->ProcessDataFromLidar(DataStream.GetSensorType(), StreamId, LocalTransformRelativeToParent,
