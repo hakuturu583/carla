@@ -9,8 +9,10 @@
 // One thread per ray; rays are laid out channel by channel, the order the
 // Chaos path visits them.
 
+// Only the inline-trace header: RayTracingCommon.ush pulls in SceneData.ush,
+// which binds the View uniform buffer this shader does not have (the cook
+// refuses a shader with unbound parameters).
 #include "/Engine/Private/Common.ush"
-#include "/Engine/Private/RayTracing/RayTracingCommon.ush"
 #include "/Engine/Private/RayTracing/TraceRayInline.ush"
 
 struct FLidarGpuHit
@@ -65,14 +67,14 @@ void LidarGpuTraceCS(uint3 DispatchThreadId : SV_DispatchThreadID)
 	const float3 Local = float3(cos(Pitch) * cos(Yaw), cos(Pitch) * sin(Yaw), sin(Pitch));
 	const float3 Direction = normalize(Local.x * AxisX + Local.y * AxisY + Local.z * AxisZ);
 
-	FRayDesc Ray;
+	RayDesc Ray;
 	Ray.Origin = Origin;
 	Ray.Direction = Direction;
 	Ray.TMin = 0.0f;
 	Ray.TMax = ChannelInfo.z;
 
 	FTraceRayInlineContext Context = CreateTraceRayInlineContext();
-	const FTraceRayInlineResult Result = TraceRayInline(TLAS, RayFlags, 0xFF, Ray.GetNativeDesc(), Context);
+	const FTraceRayInlineResult Result = TraceRayInline(TLAS, RayFlags, 0xFF, Ray, Context);
 
 	if (Result.IsHit())
 	{
