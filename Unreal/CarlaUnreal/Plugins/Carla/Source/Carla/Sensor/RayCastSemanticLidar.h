@@ -66,7 +66,57 @@ protected:
 
   /// Shoot a laser ray-trace, return whether the laser hit something.
   bool ShootLaser(const float VerticalAngle, float HorizontalAngle, FHitResult &HitResult, FCollisionQueryParams& TraceParams,
-                  const FVector &LidarBodyLocation, const FRotator &LidarBodyRotation) const;
+                  const FVector &LidarBodyLocation, const FRotator &LidarBodyRotation, float Range) const;
+
+  /// End point of one laser: ShootLaser's direction, at Range (cm).
+  FVector ComputeLaserEnd(const float VerticalAngle, const float HorizontalAngle,
+                          const FVector &LidarBodyLocation, const FRotator &LidarBodyRotation, float Range) const;
+
+  /// Per-channel scan pattern (FLidarDescription::Channel*), with defaults.
+  float GetChannelAzimuthOffset(uint32 Channel) const
+  {
+    return Description.ChannelAzimuthOffsets.IsValidIndex(Channel) ? Description.ChannelAzimuthOffsets[Channel] : 0.0f;
+  }
+  uint32 GetChannelAzimuthDivisor(uint32 Channel) const
+  {
+    return Description.ChannelAzimuthDivisors.IsValidIndex(Channel) ? uint32(FMath::Max(1, Description.ChannelAzimuthDivisors[Channel])) : 1u;
+  }
+  float GetChannelRange(uint32 Channel) const
+  {
+    return Description.ChannelRanges.IsValidIndex(Channel) ? Description.ChannelRanges[Channel] : Description.Range;
+  }
+
+  /// Drops the rays of channels that do not fire at every scan azimuth.
+  void ApplyChannelFiringPattern(uint32 Channels, uint32 PointsPerChannel);
+
+  /// Traces the NumPoints lasers of one channel, HorizontalAngleOf(i) giving
+  /// laser i's azimuth, and writes the detections in point order. Rays the
+  /// preprocessing dropped are skipped.
+  template <typename AngleFn>
+  void TraceChannel(uint32 Channel, uint32 NumPoints, AngleFn &&HorizontalAngleOf,
+                    const FTransform &InverseSensorTransform, const FVector &LidarBodyLocation,
+                    const FRotator &LidarBodyRotation)
+  {
+    const float VertAngle = LaserAngles[Channel];
+    const float ChannelRange = GetChannelRange(Channel);
+    const std::vector<bool> &ChannelPreprocessCondition = RayPreprocessCondition[Channel];
+    FCollisionQueryParams TraceParams = FCollisionQueryParams(FName(TEXT("Laser_Trace")), true, this);
+    TraceParams.bTraceComplex = true;
+    TraceParams.bReturnPhysicalMaterial = false;
+    for (uint32 Point = 0u; Point < NumPoints; ++Point)
+    {
+      // Rays dropped by a subclass's PreprocessRays.
+      if (!ChannelPreprocessCondition[Point])
+      {
+        continue;
+      }
+      FHitResult HitResult;
+      if (ShootLaser(VertAngle, HorizontalAngleOf(Point), HitResult, TraceParams, LidarBodyLocation, LidarBodyRotation, ChannelRange))
+      {
+        WriteDetectionAsync(Channel, HitResult, InverseSensorTransform, LidarBodyLocation);
+      }
+    }
+  }
 
   /// Method that allow to preprocess if the rays will be traced.
   virtual void PreprocessRays(uint32_t Channels, uint32_t MaxPointsPerChannel);

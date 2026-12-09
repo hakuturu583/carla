@@ -81,6 +81,11 @@ void ARayCastSemanticLidar::CreateLasers()
     (Description.UpperFovLimit - Description.LowerFovLimit) /
     static_cast<float>(NumberOfLasers - 1);
   LaserAngles.Empty(NumberOfLasers);
+  if (Description.ChannelElevations.Num() == int32(NumberOfLasers))
+  {
+    LaserAngles = Description.ChannelElevations;
+    return;
+  }
   for(auto i = 0u; i < NumberOfLasers; ++i)
   {
     const float VerticalAngle =
@@ -146,6 +151,7 @@ void ARayCastSemanticLidar::SimulateLidar(const float DeltaTime, bool bLockPhysi
 
   ResetDetections(ChannelCount, PointsToScanWithOneLaser);
   PreprocessRays(ChannelCount, PointsToScanWithOneLaser);
+  ApplyChannelFiringPattern(ChannelCount, PointsToScanWithOneLaser);
 
   const FTransform ActorTransform = GetTransform();
   const FTransform InverseSensorTransform = ActorTransform.Inverse();
@@ -158,28 +164,14 @@ void ARayCastSemanticLidar::SimulateLidar(const float DeltaTime, bool bLockPhysi
     ParallelFor(ChannelCount, [&](int32 idxChannel) {
       TRACE_CPUPROFILER_EVENT_SCOPE(ParallelForTask);
 
-      FCollisionQueryParams TraceParams = FCollisionQueryParams(FName(TEXT("Laser_Trace")), true, this);
-      TraceParams.bTraceComplex = true;
-      TraceParams.bReturnPhysicalMaterial = false;
-
-      const float VertAngle = LaserAngles[idxChannel];
-      const std::vector<bool>& ChannelPreprocessCondition = RayPreprocessCondition[idxChannel];
-
-      for (auto idxPtsOneLaser = 0u; idxPtsOneLaser < PointsToScanWithOneLaser; idxPtsOneLaser++) {
-        // Rays dropped by a subclass's PreprocessRays.
-        if (!ChannelPreprocessCondition[idxPtsOneLaser])
-        {
-          continue;
-        }
-
-        FHitResult HitResult;
-        const float HorizAngle = std::fmod(CurrentHorizontalAngle + AngleDistanceOfLaserMeasure
-            * idxPtsOneLaser, Description.HorizontalFov) - HalfHorizontalFov;
-
-        if (ShootLaser(VertAngle, HorizAngle, HitResult, TraceParams, LidarBodyLocation, LidarBodyRotation)) {
-          WriteDetectionAsync(idxChannel, HitResult, InverseSensorTransform, LidarBodyLocation);
-        }
-      };
+      TraceChannel(idxChannel, PointsToScanWithOneLaser,
+          [&](uint32 idxPtsOneLaser)
+          {
+            return std::fmod(CurrentHorizontalAngle + AngleDistanceOfLaserMeasure
+                * idxPtsOneLaser, Description.HorizontalFov) - HalfHorizontalFov
+                + GetChannelAzimuthOffset(idxChannel);
+          },
+          InverseSensorTransform, LidarBodyLocation, LidarBodyRotation);
     });
   };
 
@@ -310,20 +302,48 @@ void ARayCastSemanticLidar::ComputeRawDetection(const FHitResult& HitInfo, const
 }
 
 
-bool ARayCastSemanticLidar::ShootLaser(const float VerticalAngle, const float HorizontalAngle, FHitResult& HitResult, FCollisionQueryParams& TraceParams,
-                                       const FVector& LidarBodyLocation, const FRotator& LidarBodyRotation) const
+void ARayCastSemanticLidar::ApplyChannelFiringPattern(uint32 Channels, uint32 PointsPerChannel)
 {
-  TRACE_CPUPROFILER_EVENT_SCOPE_STR(__FUNCTION__);
+  if (Description.ChannelAzimuthDivisors.IsEmpty())
+  {
+    return;
+  }
+  for (uint32 Channel = 0u; Channel < Channels; ++Channel)
+  {
+    const uint32 Divisor = GetChannelAzimuthDivisor(Channel);
+    if (Divisor <= 1u)
+    {
+      continue;
+    }
+    std::vector<bool> &Condition = RayPreprocessCondition[Channel];
+    for (uint32 Point = 0u; Point < PointsPerChannel; ++Point)
+    {
+      if (Point % Divisor != 0u)
+      {
+        Condition[Point] = false;
+      }
+    }
+  }
+}
 
+FVector ARayCastSemanticLidar::ComputeLaserEnd(const float VerticalAngle, const float HorizontalAngle,
+                                               const FVector& LidarBodyLocation, const FRotator& LidarBodyRotation, float Range) const
+{
   FRotator LaserRotation(VerticalAngle, HorizontalAngle, 0);  // float InPitch, float InYaw, float InRoll
   FRotator ResultRotation = UKismetMathLibrary::ComposeRotators(
     LaserRotation,
     LidarBodyRotation
   );
+  return Range * UKismetMathLibrary::GetForwardVector(ResultRotation) + LidarBodyLocation;
+}
 
-  const auto Range = Description.Range;
-  FVector EndTrace = Range * UKismetMathLibrary::GetForwardVector(ResultRotation) + LidarBodyLocation;
-  
+bool ARayCastSemanticLidar::ShootLaser(const float VerticalAngle, const float HorizontalAngle, FHitResult& HitResult, FCollisionQueryParams& TraceParams,
+                                       const FVector& LidarBodyLocation, const FRotator& LidarBodyRotation, float Range) const
+{
+  TRACE_CPUPROFILER_EVENT_SCOPE_STR(__FUNCTION__);
+
+  const FVector EndTrace = ComputeLaserEnd(VerticalAngle, HorizontalAngle, LidarBodyLocation, LidarBodyRotation, Range);
+
   return GetWorld()->ParallelLineTraceSingleByChannel(
     HitResult,
     LidarBodyLocation,

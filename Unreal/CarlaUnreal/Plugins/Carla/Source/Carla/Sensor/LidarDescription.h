@@ -88,4 +88,23 @@ struct CARLA_API FLidarDescription
   /// is 360.
   UPROPERTY(EditAnywhere)
   float AzimuthRangeEnd = 180.0f;
+
+  /// Per-channel scan pattern of a real sensor (attributes channel_*), each
+  /// either empty or one entry per channel, in output channel order.
+  /// Elevation of each channel in degrees (replaces upper_fov / lower_fov).
+  UPROPERTY(EditAnywhere)
+  TArray<float> ChannelElevations;
+
+  /// Azimuth offset of each channel in degrees, added to the scan azimuth.
+  UPROPERTY(EditAnywhere)
+  TArray<float> ChannelAzimuthOffsets;
+
+  /// Each channel fires at every N-th scan azimuth (1 = every azimuth), for
+  /// sensors whose channels have different horizontal resolutions.
+  UPROPERTY(EditAnywhere)
+  TArray<int32> ChannelAzimuthDivisors;
+
+  /// Maximum range of each channel in centimeters (replaces range).
+  UPROPERTY(EditAnywhere)
+  TArray<float> ChannelRanges;
 };
